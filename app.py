@@ -2,156 +2,212 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import yfinance as yf
-from streamlit_autorefresh import st_autorefresh
+from datetime import datetime
 
-# Page Config
-st.set_page_config(page_title="Pro Gold (XAUUSD) Analyzer", page_icon="📈", layout="wide")
+# --- PAGE CONFIG ---
+st.set_page_config(
+    page_title="Pro XAUUSD Institutional Terminal",
+    page_icon="🪙",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-# Auto-refresh every 30 seconds
-st_autorefresh(interval=30000, key="datarefresh")
-
-# Dark / Light Theme Styling
+# --- DARK THEME CUSTOM CSS ---
 st.markdown("""
     <style>
     .main { background-color: #0e1117; color: #ffffff; }
-    .stMetric { background-color: #1a1c23; padding: 15px; border-radius: 10px; border: 1px solid #30333d; }
-    .card { background-color: #161920; padding: 20px; border-radius: 12px; border: 1px solid #2d3139; margin-bottom: 15px; }
+    .stMetric { background-color: #161b22; padding: 15px; border-radius: 10px; border: 1px: solid #30363d; }
+    .card { background-color: #161b22; padding: 20px; border-radius: 12px; border: 1px solid #30363d; margin-bottom: 20px; }
+    .success-box { background-color: #0f5132; color: #d1e7dd; padding: 15px; border-radius: 8px; }
+    .warning-box { background-color: #664d03; color: #fff3cd; padding: 15px; border-radius: 8px; }
+    .danger-box { background-color: #842029; color: #f8d7da; padding: 15px; border-radius: 8px; }
     </style>
 """, unsafe_allow_html=True)
 
-@st.cache_data(ttl=30)
-def load_data():
+# --- DATA FETCHING ---
+@st.cache_data(ttl=60)
+def load_data(ticker="GC=F", interval="15m", period="5d"):
     try:
-        df = yf.download("GC=F", period="5d", interval="15m", progress=False)
-        if df.empty:
-            df = yf.download("XAUUSD=X", period="5d", interval="15m", progress=False)
-        
+        df = yf.download(ticker, period=period, interval=interval, progress=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
-            
-        df = df[['Open', 'High', 'Low', 'Close', 'Volume']].dropna()
+        df.dropna(inplace=True)
         return df
     except Exception as e:
         return pd.DataFrame()
 
-# Fair Value Gap (FVG) Detector
-def fvg(df):
-    if len(df) < 3: return "Analyzing..."
-    h, l = df['High'], df['Low']
+# --- TECHNICAL INDICATORS ---
+def calculate_indicators(df):
+    if df.empty or len(df) < 50:
+        return df
+    
+    # Moving Averages
+    df['SMA_50'] = df['Close'].rolling(window=50).mean()
+    df['SMA_200'] = df['Close'].rolling(window=200).mean() if len(df) >= 200 else df['Close'].rolling(window=len(df)).mean()
+    
+    # RSI (14)
+    delta = df['Close'].diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+    rs = gain / loss
+    df['RSI'] = 100 - (100 / (1 + rs))
+    
+    # ATR (Average True Range for Dynamic Stop Loss)
+    high_low = df['High'] - df['Low']
+    high_close = np.abs(df['High'] - df['Close'].shift())
+    low_close = np.abs(df['Low'] - df['Close'].shift())
+    ranges = pd.concat([high_low, high_close, low_close], axis=1)
+    true_range = np.max(ranges, axis=1)
+    df['ATR'] = true_range.rolling(14).mean()
+    
+    return df
+
+# --- ADVANCED ANALYSIS FUNCTIONS ---
+def check_fvg(df):
+    if len(df) < 3:
+        return "Not Enough Data"
+    h = df['High']
+    l = df['Low']
     for i in range(len(df)-2, 1, -1):
         if l.iloc[i-1] > h.iloc[i+1]:
-            return f"Bullish FVG @ ${l.iloc[i-1]:,.2f}"
-        if h.iloc[i-1] < l.iloc[i+1]:
-            return f"Bearish FVG @ ${h.iloc[i-1]:,.2f}"
+            return f"🟢 Bullish FVG @ ${l.iloc[i-1]:,.2f}"
+        elif h.iloc[i-1] < l.iloc[i+1]:
+            return f"🔴 Bearish FVG @ ${h.iloc[i-1]:,.2f}"
     return "No Active FVG"
 
-# Liquidity Sweep Detector
-def liquidity_sweep(df):
-    if len(df) < 10: return "Monitoring..."
+def check_liquidity_sweep(df):
+    if len(df) < 10:
+        return "Analyzing..."
     recent_high = df['High'].iloc[-10:-1].max()
     recent_low = df['Low'].iloc[-10:-1].min()
     current_high = df['High'].iloc[-1]
     current_low = df['Low'].iloc[-1]
-    current_close = df['Close'].iloc[-1]
     
-    if current_high > recent_high and current_close < recent_high:
-        return "⚠️ Bearish Liquidity Sweep (Buy Stop Hunted)"
-    elif current_low < recent_low and current_close > recent_low:
-        return "⚠️ Bullish Liquidity Sweep (Sell Stop Hunted)"
+    if current_high > recent_high and df['Close'].iloc[-1] < recent_high:
+        return "⚠️ Bearish Liquidity Sweep (Trap Above High!)"
+    elif current_low < recent_low and df['Close'].iloc[-1] > recent_low:
+        return "⚡ Bullish Liquidity Sweep (Trap Below Low!)"
     return "No Sweep Detected"
 
-def main():
-    st.title("🏆 Pro Gold (XAUUSD) Institutional Analyzer")
-    st.caption("Hinglish Institutional Setup • Real-time Data • Multi-Timeframe & FVG Logic")
+def detect_order_block(df):
+    if len(df) < 5:
+        return "Neutral Zone"
+    last_candle_close = df['Close'].iloc[-1]
+    prev_open = df['Open'].iloc[-2]
+    prev_close = df['Close'].iloc[-2]
+    
+    if prev_close < prev_open and last_candle_close > df['High'].iloc[-2]:
+        return "🟢 Bullish Order Block (Institutional Buy Zone)"
+    elif prev_close > prev_open and last_candle_close < df['Low'].iloc[-2]:
+        return "🔴 Bearish Order Block (Institutional Sell Zone)"
+    return "Consolidating Zone"
 
-    df = load_data()
+# --- MAIN APP INTERFACE ---
+def main():
+    st.title("🪙 XAUUSD Institutional Pro Terminal")
+    st.markdown("Live Gold Market Analyzer with Smart Money Concepts (SMC), FVG, Liquidity Sweeps, and ATR Stop Loss.")
+    
+    # Sidebar Controls
+    st.sidebar.header("⚙️ Terminal Settings")
+    timeframe = st.sidebar.selectbox("Select Timeframe", ["5m", "15m", "1h", "4h"], index=1)
+    auto_refresh = st.sidebar.checkbox("Auto Refresh Data", value=True)
+    
+    if auto_refresh:
+        st.markdown("<meta http-equiv='refresh' content='60'>", unsafe_allow_html=True)
+        st.sidebar.caption("🔄 Auto-refreshing every 60 seconds...")
+
+    # Load Data
+    with st.spinner("Fetching live gold quotes from global feeds..."):
+        df = load_data(ticker="GC=F", interval=timeframe, period="5d")
+        df = calculate_indicators(df)
+
     if df.empty:
-        st.error("Live data load nahi ho pa raha hai. Please kuch der baad try karein.")
+        st.error("Data load failed! Please check your internet connection.")
         return
 
-    # Calculations
     current_price = float(df['Close'].iloc[-1])
-    sma_50 = float(df['Close'].rolling(50).mean().iloc[-1]) if len(df) >= 50 else current_price
-    sma_200 = float(df['Close'].rolling(200).mean().iloc[-1]) if len(df) >= 200 else current_price
-    
-    # Safe RSI Calculation
-    delta = df['Close'].diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
-    rs = gain / loss
-    rsi_series = 100 - (100 / (1 + rs))
-    rsi = float(rsi_series.iloc[-1]) if not np.isnan(rsi_series.iloc[-1]) else 50.0
+    prev_price = float(df['Close'].iloc[-2])
+    price_change = current_price - prev_price
+    price_change_pct = (price_change / prev_price) * 100
 
-    volatility = float((df['High'] - df['Low']).mean() / current_price * 100)
-
-    # Support & Resistance
-    support = float(df['Low'].tail(50).min())
-    resistance = float(df['High'].tail(50).max())
-
-    # Sidebar Settings for Risk Calculator
-    st.sidebar.header("⚙️ Risk & Lot Manager")
-    acc_bal = st.sidebar.number_input("Account Balance ($)", value=1000.0, step=100.0)
-    risk_pct = st.sidebar.slider("Risk per Trade (%)", 0.5, 5.0, 1.0)
-    risk_amount = acc_bal * (risk_pct / 100.0)
-
-    # Main Metrics Dashboard
+    # Top Metrics Bar
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("💰 Current Gold Price", f"${current_price:,.2f}")
-    col2.metric("📊 RSI (14)", f"{rsi:.2f}", "Oversold < 30 | Overbought > 70")
-    col3.metric("🛡️ Support Level", f"${support:,.2f}")
-    col4.metric("⚔️ Resistance Level", f"${resistance:,.2f}")
+    col1.metric("Current Gold Price (XAUUSD)", f"${current_price:,.2f}", f"{price_change:+.2f} ({price_change_pct:+.2f}%)")
+    col2.metric("Relative Strength Index (RSI)", f"{df['RSI'].iloc[-1]:.2f}")
+    col3.metric("ATR Volatility", f"${df['ATR'].iloc[-1]:.2f}")
+    col4.metric("Market Sentiment", "BULLISH 🚀" if current_price > df['SMA_50'].iloc[-1] else "BEARISH 🔻")
 
     st.markdown("---")
 
-    # Analysis Sections
-    c1, c2 = st.columns(2)
-
+    # SECTION 1: Advanced SMC & Institutional Analytics
+    st.subheader("📊 Smart Money Concepts & Institutional Matrix")
+    c1, c2, c3 = st.columns(3)
+    
     with c1:
-        st.markdown("### 📈 Trend & Technical Signals")
-        if current_price > sma_50:
-            trend_status = "🚀 Bullish Trend (Market Upar Jaane ki Sambhavna)"
-        else:
-            trend_status = "📉 Bearish Trend (Market Neeche Aane ki Sambhavna)"
+        st.markdown("<div class='card'>", unsafe_allow_html=True)
+        st.markdown("### 🌊 Liquidity & Traps")
+        sweep_status = check_liquidity_sweep(df)
+        st.write(f"**Status:** {sweep_status}")
+        st.markdown("</div>", unsafe_allow_html=True)
         
-        st.info(f"**Market Trend:** {trend_status}")
-        st.write(f"**50-period SMA:** ${sma_50:,.2f}")
-        st.write(f"**200-period SMA:** ${sma_200:,.2f}")
-        
-        # FVG and Liquidity Box
-        st.markdown("### ⚡ Smart Money Concepts")
-        st.write(f"**FVG (Fair Value Gap):** {fvg(df)}")
-        st.write(f"**Liquidity Sweep:** {liquidity_sweep(df)}")
-
     with c2:
-        st.markdown("### 🎯 Professional Trade Setup (SL & TP)")
-        
-        # Smart Trade Decision Logic
-        if rsi < 35 and current_price <= support * 1.002:
-            signal = "🟢 STRONG BUY (Oversold near Support)"
-            sl = current_price - 5.00
-            tp = current_price + 12.00
-        elif rsi > 65 and current_price >= resistance * 0.998:
-            signal = "🔴 STRONG SELL (Overbought near Resistance)"
-            sl = current_price + 5.00
-            tp = current_price - 12.00
-        else:
-            signal = "⏳ WAIT / NO TRADE (Market Consolidation)"
-            sl = current_price - 8.00
-            tp = current_price + 8.00
+        st.markdown("<div class='card'>", unsafe_allow_html=True)
+        st.markdown("### 🧲 Fair Value Gap (FVG)")
+        fvg_status = check_fvg(df)
+        st.write(f"**Zone:** {fvg_status}")
+        st.markdown("</div>", unsafe_allow_html=True)
 
-        st.success(f"**Signal Recommendation:** {signal}")
-        st.write(f"**Suggested Stop Loss (SL):** `${sl:,.2f}`")
-        st.write(f"**Suggested Take Profit (TP):** `${tp:,.2f}`")
-        st.write(f"**Max Risk Capital:** `${risk_amount:.2f}` for this trade setup.")
+    with c3:
+        st.markdown("<div class='card'>", unsafe_allow_html=True)
+        st.markdown("### 🏦 Order Blocks (OB)")
+        ob_status = detect_order_block(df)
+        st.write(f"**Action:** {ob_status}")
+        st.markdown("</div>", unsafe_allow_html=True)
 
-        if volatility > 1.2:
-            st.warning("⚠️ High Volatility! Chote lots ya strict SL ke sath trade karein.")
-        else:
-            st.info("✅ Market stable hai, normal trade setup follow kar sakte hain.")
+    # SECTION 2: Trade Setup & Dynamic Risk Management (ATR Based)
+    st.subheader("🎯 Pro Trade Setup & ATR Risk Calculator")
+    
+    atr_val = df['ATR'].iloc[-1] if not np.isnan(df['ATR'].iloc[-1]) else 5.0
+    
+    t_col1, t_col2 = st.columns(2)
+    with t_col1:
+        st.markdown("<div class='card'>", unsafe_allow_html=True)
+        st.markdown("### 📈 Long (Buy) Setup")
+        buy_entry = current_price
+        buy_sl = buy_entry - (1.5 * atr_val)
+        buy_tp1 = buy_entry + (2 * atr_val)
+        buy_tp2 = buy_entry + (3.5 * atr_val)
+        st.write(f"**Suggested Entry:** `${buy_entry:,.2f}`")
+        st.write(f"**Dynamic Stop Loss (SL):** `${buy_sl:,.2f}` (-1.5 ATR)")
+        st.write(f"**Take Profit 1 (TP1):** `${buy_tp1:,.2f}` (1:2 RR)")
+        st.write(f"**Take Profit 2 (TP2):** `${buy_tp2:,.2f}` (1:3.5 RR)")
+        st.markdown("</div>", unsafe_allow_html=True)
 
+    with t_col2:
+        st.markdown("<div class='card'>", unsafe_allow_html=True)
+        st.markdown("### 📉 Short (Sell) Setup")
+        sell_entry = current_price
+        sell_sl = sell_entry + (1.5 * atr_val)
+        sell_tp1 = sell_entry - (2 * atr_val)
+        sell_tp2 = sell_entry - (3.5 * atr_val)
+        st.write(f"**Suggested Entry:** `${sell_entry:,.2f}`")
+        st.write(f"**Dynamic Stop Loss (SL):** `${sell_sl:,.2f}` (+1.5 ATR)")
+        st.write(f"**Take Profit 1 (TP1):** `${sell_tp1:,.2f}` (1:2 RR)")
+        st.write(f"**Take Profit 2 (TP2):** `${sell_tp2:,.2f}` (1:3.5 RR)")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    # SECTION 3: Live Interactive Chart
+    st.subheader("📈 Live XAUUSD Price Action Chart")
+    chart_data = pd.DataFrame({
+        'Close': df['Close'],
+        'SMA 50': df['SMA_50'],
+        'SMA 200': df['SMA_200']
+    })
+    st.line_chart(chart_data, height=450)
+
+    # Disclaimer
     st.markdown("---")
-    st.markdown("### 📉 Live Price Action Chart (15m)")
-    st.line_chart(df['Close'])
+    st.caption("⚠️ **Disclaimer:** Yeh terminal sirf advanced technical analysis aur educational purposes ke liye hai. Gold trading me high financial risk hota hai, apne risk management (Lot size & SL) ke sath hi trade karein.")
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
