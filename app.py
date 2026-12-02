@@ -1,19 +1,25 @@
-# gold_pro_v4.py — Gold (XAUUSD) Ultimate Pro Analyzer v4.0
-# Streamlit Cloud Ready | Hinglish + English | Advanced Liquidity, Multi-TF & Smart Scoring
+# gold_pro_v5.py — Gold (XAUUSD) Ultimate Pro Analyzer v5.0
+# Streamlit Cloud Ready | No Missing Dependencies | Native Auto-Refresh
 
 import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
 from datetime import datetime
-from streamlit_autorefresh import st_autorefresh
+import streamlit.components.v1 as components
 
 st.set_page_config(page_title="Gold Ultimate Pro Analyzer 🥇", page_icon="🥇", layout="wide")
 
 # =========================================================
-# AUTO REFRESH (Har 60 second me auto update)
+# NATIVE JAVASCRIPT AUTO-REFRESH (Har 60 second me page reload)
 # =========================================================
-st_autorefresh(interval=60000, key="gold_refresh_v4")
+components.html("""
+    <script>
+        setTimeout(function(){
+            window.location.reload();
+        }, 60000);
+    </script>
+""", height=0)
 
 # =========================================================
 # DARK THEME CSS INJECTION
@@ -58,8 +64,6 @@ def load_data(symbol="GC=F", period="1mo", interval="15m"):
 # =========================================================
 # TECHNICAL INDICATORS
 # =========================================================
-def ema(s, n): return s.ewm(span=n, adjust=False).mean()
-
 def rsi(s, n=14):
     d = s.diff()
     g = d.clip(lower=0).rolling(n).mean()
@@ -171,7 +175,7 @@ def render_chart(df):
 # MAIN DASHBOARD APP
 # =========================================================
 def main():
-    st.title("🥇 Gold (XAUUSD) Ultimate Pro Analyzer v4.0")
+    st.title("🥇 Gold (XAUUSD) Ultimate Pro Analyzer v5.0")
     st.caption("Smart Money Concept (SMC) | Liquidity Tracking | Multi-TF Trend | Risk Management")
 
     with st.sidebar:
