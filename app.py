@@ -74,11 +74,13 @@ def main():
     sma_50 = float(df['Close'].rolling(50).mean().iloc[-1]) if len(df) >= 50 else current_price
     sma_200 = float(df['Close'].rolling(200).mean().iloc[-1]) if len(df) >= 200 else current_price
     
+    # Safe RSI Calculation
     delta = df['Close'].diff()
-    gain = (delta.where(delta > 0, 0)).rolling(14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
     rs = gain / loss
-    rsi = float(100 - (100 / (1 + rs))).iloc[-1] if len(rs) > 0 else 50.0
+    rsi_series = 100 - (100 / (1 + rs))
+    rsi = float(rsi_series.iloc[-1]) if not np.isnan(rsi_series.iloc[-1]) else 50.0
 
     volatility = float((df['High'] - df['Low']).mean() / current_price * 100)
 
