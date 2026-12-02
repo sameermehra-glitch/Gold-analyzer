@@ -1,202 +1,155 @@
-# gold_app.py — Gold (XAUUSD) Ultimate Pro Analyzer v6.0
-# 100% Streamlit Cloud Compatible | No Errors
-
 import streamlit as st
-import yfinance as yf
 import pandas as pd
 import numpy as np
-from datetime import datetime
-import streamlit.components.v1 as components
+import yfinance as yf
+from streamlit_autorefresh import st_autorefresh
 
-st.set_page_config(page_title="Gold Ultimate Pro Analyzer 🥇", page_icon="🥇", layout="wide")
+# Page Config
+st.set_page_config(page_title="Pro Gold (XAUUSD) Analyzer", page_icon="📈", layout="wide")
 
-# Native Auto-Refresh every 60 seconds
-components.html("""
-    <script>
-        setTimeout(function(){
-            window.location.reload();
-        }, 60000);
-    </script>
-""", height=0)
+# Auto-refresh every 30 seconds
+st_autorefresh(interval=30000, key="datarefresh")
 
-# Dark Theme CSS
+# Dark / Light Theme Styling
 st.markdown("""
-<style>
-    .stApp {
-        background-color: #0b0f19;
-        color: #f3f4f6;
-    }
-    div.stMetric {
-        background-color: #161b22;
-        border: 1px solid #30363d;
-        padding: 15px;
-        border-radius: 12px;
-    }
-    div.stButton > button {
-        background-color: #238636;
-        color: white;
-        border-radius: 8px;
-        border: none;
-        font-weight: bold;
-    }
-</style>
+    <style>
+    .main { background-color: #0e1117; color: #ffffff; }
+    .stMetric { background-color: #1a1c23; padding: 15px; border-radius: 10px; border: 1px solid #30333d; }
+    .card { background-color: #161920; padding: 20px; border-radius: 12px; border: 1px solid #2d3139; margin-bottom: 15px; }
+    </style>
 """, unsafe_allow_html=True)
 
-@st.cache_data(ttl=25)
-def load_data(symbol="GC=F", period="1mo", interval="15m"):
-    for sym in [symbol, "XAUUSD=X", "GLD"]:
-        try:
-            df = yf.Ticker(sym).history(period=period, interval=interval)
-            if not df.empty:
-                return df
-        except Exception:
-            continue
-    return pd.DataFrame()
+@st.cache_data(ttl=30)
+def load_data():
+    try:
+        df = yf.download("GC=F", period="5d", interval="15m", progress=False)
+        if df.empty:
+            df = yf.download("XAUUSD=X", period="5d", interval="15m", progress=False)
+        
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+            
+        df = df[['Open', 'High', 'Low', 'Close', 'Volume']].dropna()
+        return df
+    except Exception as e:
+        return pd.DataFrame()
 
-def rsi(s, n=14):
-    d = s.diff()
-    g = d.clip(lower=0).rolling(n).mean()
-    l = (-d.clip(upper=0)).rolling(n).mean()
-    return 100 - (100 / (1 + g / l.replace(0, np.nan)))
-
-def atr(df, n=14):
-    h, l, c = df["High"], df["Low"], df["Close"]
-    tr = pd.concat([h-l, (h-c.shift()).abs(), (l-c.shift()).abs()], axis=1).max(axis=1)
-    return tr.rolling(n).mean()
-
-def swings(df, n=5):
-    hi = df["High"].rolling(n*2+1, center=True).max()
-    lo = df["Low"].rolling(n*2+1, center=True).min()
-    return df["High"][df["High"] == hi].dropna(), df["Low"][df["Low"] == lo].dropna()
-
-def key_levels(df):
-    sh, sl = swings(df)
-    a = atr(df).iloc[-1]
-    res = float(sh.tail(3).max() if len(sh) else df["High"].tail(20).max())
-    sup = float(sl.tail(3).min() if len(sl) else df["Low"].tail(20).min())
-    return res, sup, float(a)
-
-def candle_patterns(df):
-    o, h, l, c = df["Open"].iloc[-1], df["High"].iloc[-1], df["Low"].iloc[-1], df["Close"].iloc[-1]
-    po, pc = df["Open"].iloc[-2], df["Close"].iloc[-2]
-    body, rng = abs(c - o), (h - l) or 1e-9
-    up_wick, dn_wick = h - max(c, o), min(c, o) - l
-    out = []
-    if body <= rng * 0.1: out.append("Doji (Indecision ⚠️)")
-    if dn_wick >= body * 2 and up_wick <= body: out.append("Hammer (Bullish Reversal 🟢)")
-    if up_wick >= body * 2 and dn_wick <= body: out.append("Shooting Star (Bearish Reversal 🔴)")
-    if c > o and pc < po and c > po and o < pc: out.append("Bullish Engulfing 🟢")
-    if c < o and pc > po and c < po and o > pc: out.append("Bearish Engulfing 🔴")
-    return out or ["Koi clear candle pattern nahi"]
-
-def chart_pattern(df):
-    sh, sl = swings(df)
-    if len(sh) < 3 or len(sl) < 3: return "Range Market / Consolidation"
-    hh, hl = sh.iloc[-1] > sh.iloc[-3], sl.iloc[-1] > sl.iloc[-3]
-    lh, ll = sh.iloc[-1] < sh.iloc[-3], sl.iloc[-1] < sl.iloc[-3]
-    if hh and hl: return "Higher High + Higher Low = UPTREND ↗"
-    if lh and ll: return "Lower High + Lower Low = DOWNTREND ↘"
-    return "Sideways / Choppy Range ↔"
-
+# Fair Value Gap (FVG) Detector
 def fvg(df):
-    if len(df) < 5: return "Data kam hai"
-    h, l = df["High"], df["Low"]
+    if len(df) < 3: return "Analyzing..."
+    h, l = df['High'], df['Low']
     for i in range(len(df)-2, 1, -1):
-        if l.iloc[i-1] > h.iloc[i+1]: 
-            return f"Bullish FVG @ ${l.iloc[i-1]:,.2f} 🟢"
-        if h.iloc[i-1] < l.iloc[i+1]: 
-            return f"Bearish FVG @ ${h.iloc[i-1]:,.2f} 🔴"
-    return "Koi FVG nahi"
+        if l.iloc[i-1] > h.iloc[i+1]:
+            return f"Bullish FVG @ ${l.iloc[i-1]:,.2f}"
+        if h.iloc[i-1] < l.iloc[i+1]:
+            return f"Bearish FVG @ ${h.iloc[i-1]:,.2f}"
+    return "No Active FVG"
 
-def order_block(df):
-    body = (df["Close"] - df["Open"]).abs()
-    for i in range(len(df)-2, max(len(df)-20, 1), -1):
-        if body.iloc[i] > body.tail(20).mean() * 1.8:
-            bull = df["Close"].iloc[i] > df["Open"].iloc[i]
-            z = df.iloc[i-1]
-            return f"Bullish OB @ ${z['Low']:,.2f} 🟢" if bull else f"Bearish OB @ ${z['High']:,.2f} 🔴"
-    return "Order Block nahi mila"
-
+# Liquidity Sweep Detector
 def liquidity_sweep(df):
-    if len(df) < 15: return "Safe / No Sweep"
-    recent_high = df["High"].iloc[-15:-2].max()
-    recent_low = df["Low"].iloc[-15:-2].min()
-    h, l, c = df["High"].iloc[-1], df["Low"].iloc[-1], df["Close"].iloc[-1]
+    if len(df) < 10: return "Monitoring..."
+    recent_high = df['High'].iloc[-10:-1].max()
+    recent_low = df['Low'].iloc[-10:-1].min()
+    current_high = df['High'].iloc[-1]
+    current_low = df['Low'].iloc[-1]
+    current_close = df['Close'].iloc[-1]
     
-    if h > recent_high and c < recent_high:
-        return "⚠️ **Buy-Side Liquidity Sweep (Bearish Trap Detected!)**"
-    if l < recent_low and c > recent_low:
-        return "⚠️ **Sell-Side Liquidity Sweep (Bullish Trap Detected!)**"
-    return "✅ Liquidity Safe (No manipulation)"
+    if current_high > recent_high and current_close < recent_high:
+        return "⚠️ Bearish Liquidity Sweep (Buy Stop Hunted)"
+    elif current_low < recent_low and current_close > recent_low:
+        return "⚠️ Bullish Liquidity Sweep (Sell Stop Hunted)"
+    return "No Sweep Detected"
 
 def main():
-    st.title("🥇 Gold (XAUUSD) Ultimate Pro Analyzer v6.0")
-    st.caption("SMC | Liquidity Tracking | Live Signals | Dark Theme")
+    st.title("🏆 Pro Gold (XAUUSD) Institutional Analyzer")
+    st.caption("Hinglish Institutional Setup • Real-time Data • Multi-Timeframe & FVG Logic")
 
-    with st.sidebar:
-        st.header("⚙️ Settings")
-        sym = st.selectbox("Symbol", ["GC=F", "XAUUSD=X", "GLD"], 0)
-        tf_map = {"15 min": "15m", "1 hour": "1h", "1 Day": "1d"}
-        interval = tf_map[st.selectbox("Timeframe", list(tf_map), 0)]
-        period = {"15m": "1mo", "1h": "3mo", "1d": "1y"}[interval]
-        
-        st.markdown("---")
-        bal = st.number_input("Account Balance ($)", 50.0, 1_000_000.0, 500.0, 50.0)
-        riskp = st.slider("Risk per Trade (%)", 0.5, 5.0, 1.0, 0.5)
-
-    df = load_data(sym, period, interval)
+    df = load_data()
     if df.empty:
-        st.error("Data load nahi ho paaya.")
+        st.error("Live data load nahi ho pa raha hai. Please kuch der baad try karein.")
         return
 
-    price = float(df["Close"].iloc[-1])
-    res, sup, a = key_levels(df)
-    r_val = rsi(df["Close"]).iloc[-1]
-    liq_status = liquidity_sweep(df)
-
-    st.subheader("🚨 Smart Alerts & Decision Center")
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if r_val > 70: st.warning(f"⚠️ **RSI Overbought ({r_val:.1f})**: Avoid fresh BUY!")
-        elif r_val < 30: st.warning(f"⚠️ **RSI Oversold ({r_val:.1f})**: Avoid fresh SELL!")
-        else: st.info(f"ℹ️ **RSI Stable ({r_val:.1f})**")
-    with col_b:
-        if "Sweep" in liq_status or abs(price - res) < (a * 0.25):
-            st.error("🛑 **WARNING**: Market at Key Zone / Trap! Trade carefully.")
-        else:
-            st.success("✅ **Market Safe Zone**")
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Current Price", f"${price:,.2f}")
-    m2.metric("Resistance", f"${res:,.2f}")
-    m3.metric("Support", f"${sup:,.2f}")
-    m4.metric("ATR Volatility", f"${a:,.2f}")
-
-    st.subheader("🔍 Advanced SMC Analysis")
-    ac1, ac2 = st.columns(2)
-    ac1.write("**Trend:** " + chart_pattern(df))
-    ac2.write("**Liquidity:** " + liq_status)
+    # Calculations
+    current_price = float(df['Close'].iloc[-1])
+    sma_50 = float(df['Close'].rolling(50).mean().iloc[-1]) if len(df) >= 50 else current_price
+    sma_200 = float(df['Close'].rolling(200).mean().iloc[-1]) if len(df) >= 200 else current_price
     
-    ac3, ac4 = st.columns(2)
-    ac3.write("**Order Block:** " + order_block(df))
-    ac4.write("**FVG:** " + fvg(df))
+    delta = df['Close'].diff()
+    gain = (delta.where(delta > 0, 0)).rolling(14).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+    rs = gain / loss
+    rsi = float(100 - (100 / (1 + rs))).iloc[-1] if len(rs) > 0 else 50.0
 
-    st.subheader("🕯️ Candlestick Pattern")
-    st.write(" | ".join(candle_patterns(df)))
+    volatility = float((df['High'] - df['Low']).mean() / current_price * 100)
 
-    st.subheader("📈 Live Price Chart")
-    try:
-        import altair as alt
-        d = df.tail(120).reset_index()
-        d = d.rename(columns={d.columns[0]: "time"})
-        base = alt.Chart(d).encode(x=alt.X("time:T", title="Time"))
-        rule = base.mark_rule().encode(alt.Y("Low:Q", title="Price"), alt.Y2("High:Q"))
-        bar = base.mark_bar().encode(y="Open:Q", y2="Close:Q", color=alt.condition(alt.datum.Close > alt.datum.Open, alt.value("#238636"), alt.value("#da3633")))
-        st.altair_chart(alt.layer(rule, bar).properties(height=400, background='#0b0f19'), use_container_width=True)
-    except Exception:
-        st.line_chart(df["Close"].tail(120))
+    # Support & Resistance
+    support = float(df['Low'].tail(50).min())
+    resistance = float(df['High'].tail(50).max())
 
-    st.caption(f"⚡ Auto-refresh active | Last Sync: {datetime.now():%H:%M:%S}")
+    # Sidebar Settings for Risk Calculator
+    st.sidebar.header("⚙️ Risk & Lot Manager")
+    acc_bal = st.sidebar.number_input("Account Balance ($)", value=1000.0, step=100.0)
+    risk_pct = st.sidebar.slider("Risk per Trade (%)", 0.5, 5.0, 1.0)
+    risk_amount = acc_bal * (risk_pct / 100.0)
 
-if __name__ == "__main__":
+    # Main Metrics Dashboard
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("💰 Current Gold Price", f"${current_price:,.2f}")
+    col2.metric("📊 RSI (14)", f"{rsi:.2f}", "Oversold < 30 | Overbought > 70")
+    col3.metric("🛡️ Support Level", f"${support:,.2f}")
+    col4.metric("⚔️ Resistance Level", f"${resistance:,.2f}")
+
+    st.markdown("---")
+
+    # Analysis Sections
+    c1, c2 = st.columns(2)
+
+    with c1:
+        st.markdown("### 📈 Trend & Technical Signals")
+        if current_price > sma_50:
+            trend_status = "🚀 Bullish Trend (Market Upar Jaane ki Sambhavna)"
+        else:
+            trend_status = "📉 Bearish Trend (Market Neeche Aane ki Sambhavna)"
+        
+        st.info(f"**Market Trend:** {trend_status}")
+        st.write(f"**50-period SMA:** ${sma_50:,.2f}")
+        st.write(f"**200-period SMA:** ${sma_200:,.2f}")
+        
+        # FVG and Liquidity Box
+        st.markdown("### ⚡ Smart Money Concepts")
+        st.write(f"**FVG (Fair Value Gap):** {fvg(df)}")
+        st.write(f"**Liquidity Sweep:** {liquidity_sweep(df)}")
+
+    with c2:
+        st.markdown("### 🎯 Professional Trade Setup (SL & TP)")
+        
+        # Smart Trade Decision Logic
+        if rsi < 35 and current_price <= support * 1.002:
+            signal = "🟢 STRONG BUY (Oversold near Support)"
+            sl = current_price - 5.00
+            tp = current_price + 12.00
+        elif rsi > 65 and current_price >= resistance * 0.998:
+            signal = "🔴 STRONG SELL (Overbought near Resistance)"
+            sl = current_price + 5.00
+            tp = current_price - 12.00
+        else:
+            signal = "⏳ WAIT / NO TRADE (Market Consolidation)"
+            sl = current_price - 8.00
+            tp = current_price + 8.00
+
+        st.success(f"**Signal Recommendation:** {signal}")
+        st.write(f"**Suggested Stop Loss (SL):** `${sl:,.2f}`")
+        st.write(f"**Suggested Take Profit (TP):** `${tp:,.2f}`")
+        st.write(f"**Max Risk Capital:** `${risk_amount:.2f}` for this trade setup.")
+
+        if volatility > 1.2:
+            st.warning("⚠️ High Volatility! Chote lots ya strict SL ke sath trade karein.")
+        else:
+            st.info("✅ Market stable hai, normal trade setup follow kar sakte hain.")
+
+    st.markdown("---")
+    st.markdown("### 📉 Live Price Action Chart (15m)")
+    st.line_chart(df['Close'])
+
+if __name__ == '__main__':
     main()
