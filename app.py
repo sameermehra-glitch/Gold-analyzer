@@ -1,11 +1,10 @@
-# gold_pro.py — Gold (XAUUSD) Professional Analyzer v3.1
+# gold_pro.py — Gold (XAUUSD) Professional Analyzer v3.2
 # Streamlit Cloud ready | Hinglish + English | Dark Theme / No TA-Lib
 
 import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
-import time
 from datetime import datetime
 
 st.set_page_config(page_title="Gold Pro Analyzer 🥇", page_icon="🥇", layout="wide")
@@ -169,8 +168,9 @@ def market_structure(df):
     return "Range ke andar"
 
 def fvg(df):
+    if len(df) < 5: return "Data kam hai"
     h, l = df["High"], df["Low"]
-    for i in range(len(df)-1, max(len(df)-15, 1), -1):
+    for i in range(len(df)-2, 0, -1):
         if l.iloc[i-1] > h.iloc[i+1]:  return f"Bullish FVG @ ${l.iloc[i-1]:,.2f}"
         if h.iloc[i-1] < l.iloc[i+1]:  return f"Bearish FVG @ ${h.iloc[i-1]:,.2f}"
     return "Koi FVG nahi"
@@ -185,6 +185,7 @@ def order_block(df):
     return "Order Block nahi mila"
 
 def liquidity_sweep(df, n=10):
+    if len(df) <= n: return "Liquidity Safe"
     ph = df["High"].iloc[-(n+1):-1].max(); pl = df["Low"].iloc[-(n+1):-1].min()
     h, l, c = df["High"].iloc[-1], df["Low"].iloc[-1], df["Close"].iloc[-1]
     if h > ph and c < ph: return "⚠️ Buy-side liquidity sweep (Trap)"
@@ -194,8 +195,8 @@ def liquidity_sweep(df, n=10):
 def breakout(df):
     sh, sl = swings(df)
     c = df["Close"].iloc[-1]
-    if c > sh.tail(3).max(): return "🔼 Resistance Break"
-    if c < sl.tail(3).min(): return "🔽 Support Break"
+    if len(sh) >= 3 and c > sh.tail(3).max(): return "🔼 Resistance Break"
+    if len(sl) >= 3 and c < sl.tail(3).min(): return "🔽 Support Break"
     return "None"
 
 # =========================================================
@@ -238,7 +239,7 @@ def chart(df):
             y="Open:Q", y2="Close:Q",
             color=alt.condition(alt.datum.Close > alt.datum.Open, alt.value("#26a69a"), alt.value("#ef5350"))
         )
-        ch = (rule + bar).properties(height=400, background='#0e1117')
+        ch = alt.layer(rule, bar).properties(height=400, background='#0e1117')
         st.altair_chart(ch, use_container_width=True)
     except Exception:
         st.line_chart(df["Close"].tail(120))
